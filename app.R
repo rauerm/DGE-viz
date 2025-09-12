@@ -1,14 +1,10 @@
 library(shiny)
 source('helpers/helpers.R')
 
-config0 = parse_yaml('./config.yaml')
-
-lib.dir0 = config0['lib.path']
-
-library(plotly, lib.loc = lib.dir0)
-library(data.table, lib.loc = lib.dir0)
-library(DT, lib.loc = lib.dir0)
-library(ggplot2, lib.loc = lib.dir0)
+library(plotly)
+library(data.table)
+library(DT)
+library(ggplot2)
 
 setDTthreads(1)
 
