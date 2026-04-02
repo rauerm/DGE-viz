@@ -26,7 +26,7 @@ ui <- fluidPage(
                  sliderInput('expr.thrs','Thresholds for expression', value=c(-Inf, Inf),min=0, max=15,step=1/10,round=TRUE),
                  actionButton('applySliders', "Apply")
         ),
-        tabPanel("Gene count (marked)",
+        tabPanel("Gene count (selected)",
                  tableOutput('statsOut'))
       ),
       verbatimTextOutput('errorOut', placeholder = TRUE)
