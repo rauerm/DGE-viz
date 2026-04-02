@@ -5,6 +5,7 @@ library(plotly)
 library(data.table)
 library(DT)
 library(ggplot2)
+library(dplyr)
 
 setDTthreads(1)
 
@@ -53,6 +54,14 @@ ui <- fluidPage(
 )
 
 server <- function(input, output, session, ...) {
+
+  applied_params <- reactiveVal(list(
+    padj = 0.05,
+    logfc = c(-1, 1),
+    expr = c(-Inf, Inf)
+  ))
+
+  selected_gene_ids <- reactiveVal(character(0))
   
   data_raw = eventReactive(input$inputFile, {
     print(">>> Loading table")
@@ -61,6 +70,8 @@ server <- function(input, output, session, ...) {
   })
   
   data_parsed = reactive({
+    req(input$inputFile)
+    req(input$inputFormat)
     tab = data_raw()
     print(">>> Parsing table")
     colnames(tab)[1] = 'feature_id'
@@ -69,8 +80,8 @@ server <- function(input, output, session, ...) {
     } else {
       tab$symbol = tab$feature_id
     }
-    cat(">>> Table format:",isolate({input$inputFormat}),'\n')
-    if(!any(c('DESeq2','edgeR') %in% isolate({input$inputFormat}))) return(NULL)
+    cat(">>> Table format:", input$inputFormat, '\n')
+    if(!any(c('DESeq2','edgeR') %in% input$inputFormat)) return(NULL)
     
     if(input$inputFormat == 'DESeq2'){
       tab.out = data.frame(gene_id = tab$feature_id,
@@ -87,10 +98,12 @@ server <- function(input, output, session, ...) {
     }
     
     print('>>> Updating sliders')
-    
+
+    max_expr <- max(log2(tab.out$baseMean), na.rm = TRUE)
+    if (!is.finite(max_expr)) max_expr <- 0
     updateSliderInput(session, inputId = 'expr.thrs',
-                      max = ceiling(max(log2(tab.out$baseMean))),
-                      value = c(0,ceiling(max(log2(tab.out$baseMean)))))
+              max = ceiling(max_expr),
+              value = c(0, ceiling(max_expr)))
     
     lfc.max = ceiling(max(abs(tab.out$log2FoldChange), na.rm = TRUE))
     cat ('>>> lfc slider max:',lfc.max,'\n')
@@ -100,84 +113,227 @@ server <- function(input, output, session, ...) {
     
     updateSelectInput(session, inputId = 'genes', choices = setNames(tab.out$gene_id, nm = tab.out$symbol))
     print('>>> Parsing done')
+
+    tab.out$log2_baseMean <- log2(tab.out$baseMean)
+    tab.out$neglog10_pvalue <- -log10(tab.out$pvalue)
+
+    applied_params(list(
+      padj = input$padj.thrs,
+      logfc = input$logfc.thrs,
+      expr = input$expr.thrs
+    ))
+    selected_gene_ids(character(0))
     
     return(tab.out)
+  })
+
+  observeEvent(input$applySliders, {
+    req(data_parsed())
+    applied_params(list(
+      padj = input$padj.thrs,
+      logfc = input$logfc.thrs,
+      expr = input$expr.thrs
+    ))
+  })
+
+  observeEvent(input$genes, {
+    gene_ids <- input$genes
+    if (is.null(gene_ids) || length(gene_ids) == 0 || all(gene_ids == "")) {
+      selected_gene_ids(character(0))
+      return()
+    }
+    selected_gene_ids(unique(gene_ids[gene_ids != ""]))
+  }, ignoreInit = TRUE)
+
+  observeEvent(event_data("plotly_selected", source = "ma"), {
+    d <- event_data("plotly_selected", source = "ma")
+    if (is.null(d) || is.null(d$key)) return()
+    selected_gene_ids(unique(as.character(d$key)))
+  })
+  observeEvent(event_data("plotly_selected", source = "volcano"), {
+    d <- event_data("plotly_selected", source = "volcano")
+    if (is.null(d) || is.null(d$key)) return()
+    selected_gene_ids(unique(as.character(d$key)))
+  })
+  observeEvent(event_data("plotly_click", source = "ma"), {
+    d <- event_data("plotly_click", source = "ma")
+    if (is.null(d) || is.null(d$key)) return()
+    selected_gene_ids(unique(as.character(d$key)))
+  })
+  observeEvent(event_data("plotly_click", source = "volcano"), {
+    d <- event_data("plotly_click", source = "volcano")
+    if (is.null(d) || is.null(d$key)) return()
+    selected_gene_ids(unique(as.character(d$key)))
+  })
+  observeEvent(event_data("plotly_doubleclick", source = "ma"), {
+    selected_gene_ids(character(0))
+  })
+  observeEvent(event_data("plotly_doubleclick", source = "volcano"), {
+    selected_gene_ids(character(0))
   })
   
   data_sliders = reactive({
     tab <- data_parsed()
-    print(">>> Parsing selection")
-    tab0 <- tab %>% mutate(marked = padj < input$padj.thrs & 
-                             (log2FoldChange < input$logfc.thrs[1] | log2FoldChange > input$logfc.thrs[2]) &
-                             (input$expr.thrs[1] <= log2(baseMean) & log2(baseMean) <= input$expr.thrs[2]))
+    req(tab)
+    params <- applied_params()
+    print(">>> Applying slider selection")
+    tab0 <- tab %>% mutate(marked = padj < params$padj &
+                             (log2FoldChange < params$logfc[1] | log2FoldChange > params$logfc[2]) &
+                             (params$expr[1] <= log2_baseMean & log2_baseMean <= params$expr[2]))
     
     tab0 <- tab0 %>% mutate(marked = ifelse(is.na(marked), FALSE, marked))
     return(tab0)
   })
   
   data_select <- reactive({
-    if(is.null(input$genes)){
-      print(">>> Sliders selection") 
-      tab0 = data_sliders() 
-    } else {
-      print(">>> feature_id selection") 
-      tab0 <- data_parsed() %>% mutate(marked = (gene_id %in% input$genes) | (symbol %in% input$genes))
-    }    
-  }) %>% debounce(500)
+    tab0 <- data_sliders()
+    req(tab0)
+    sel <- selected_gene_ids()
+    if (length(sel) == 0) return(tab0)
+    tab0 %>% mutate(selected = gene_id %in% sel | symbol %in% sel)
+  }) %>% debounce(200)
   
   output$ma <- renderPlotly({
-    # input$logfc.thrs
-    # input$expr.thrs
-    tab0 = data_select()
-    
-    expr.thrs = isolate({input$expr.thrs})
-    lfc.thrs = isolate({input$logfc.thrs})
-    
-    p1 <- ggplot(data = tab0,  aes(log2(baseMean), log2FoldChange)) + 
-      geom_point(aes(color = marked,
-                     text = paste0(symbol,' (',gene_id,')'),
-                     key = gene_id), show.legend = FALSE) + 
-      scale_color_manual(values = c('TRUE' = 'blue','FALSE'='grey')) + 
-      geom_hline(yintercept = lfc.thrs, color = 'darkgrey', lty = 2) +
-      geom_vline(xintercept = expr.thrs, color = 'darkgrey', lty = 2) + 
-      theme_light()
-    
-    height <- session$clientData$output_p_height
-    width <- session$clientData$output_p_width
-    
-    toWebGL(ggplotly(p1, height = height, width = width, tooltip = c('text','x','y')))
+    tab0 <- data_select()
+    req(tab0)
+
+    params <- applied_params()
+    expr.thrs <- params$expr
+    lfc.thrs <- params$logfc
+
+    tab_plot <- tab0 %>% filter(is.finite(log2_baseMean), is.finite(log2FoldChange))
+    req(nrow(tab_plot) > 0)
+
+    tab_plot$point_color <- ifelse(tab_plot$marked, "blue", "grey")
+    tab_plot$point_size <- 5
+    if ("selected" %in% colnames(tab_plot)) {
+      tab_plot$point_size <- ifelse(tab_plot$selected, 9, 5)
+    }
+
+    height <- session$clientData$output_ma_height
+    width <- session$clientData$output_ma_width
+
+    p <- plot_ly(
+      data = tab_plot,
+      x = ~log2_baseMean,
+      y = ~log2FoldChange,
+      type = "scattergl",
+      mode = "markers",
+      source = "ma",
+      key = ~gene_id,
+      text = ~paste0(symbol, " (", gene_id, ")"),
+      hoverinfo = "text+x+y",
+      marker = list(color = ~point_color, size = ~point_size, opacity = 0.7)
+    ) %>%
+      layout(
+        xaxis = list(title = "log2(baseMean)"),
+        yaxis = list(title = "log2FoldChange"),
+        height = height,
+        width = width
+      )
+
+    y_min <- min(tab_plot$log2FoldChange, na.rm = TRUE)
+    y_max <- max(tab_plot$log2FoldChange, na.rm = TRUE)
+    x_min <- min(tab_plot$log2_baseMean, na.rm = TRUE)
+    x_max <- max(tab_plot$log2_baseMean, na.rm = TRUE)
+
+    p <- p %>% add_segments(
+      x = expr.thrs[1], xend = expr.thrs[1], y = y_min, yend = y_max,
+      line = list(color = "darkgrey", dash = "dash"), showlegend = FALSE, inherit = FALSE
+    )
+    p <- p %>% add_segments(
+      x = expr.thrs[2], xend = expr.thrs[2], y = y_min, yend = y_max,
+      line = list(color = "darkgrey", dash = "dash"), showlegend = FALSE, inherit = FALSE
+    )
+    p <- p %>% add_segments(
+      x = x_min, xend = x_max, y = lfc.thrs[1], yend = lfc.thrs[1],
+      line = list(color = "darkgrey", dash = "dash"), showlegend = FALSE, inherit = FALSE
+    )
+    p <- p %>% add_segments(
+      x = x_min, xend = x_max, y = lfc.thrs[2], yend = lfc.thrs[2],
+      line = list(color = "darkgrey", dash = "dash"), showlegend = FALSE, inherit = FALSE
+    )
+
+    p
   })
   
   output$volcano <- renderPlotly({
-    tab0 = data_select()
-    
-    pval.cutoff = isolate({-log10(max(subset(tab0, padj < input$padj.thrs)$pvalue))})
-    lfc.thrs = isolate({input$logfc.thrs})
-    
-    p2 <- ggplot(data = data_select(), aes(log2FoldChange, -log10(pvalue))) +
-      geom_point(aes(color = marked,
-                     text = paste0(symbol,' (',gene_id,')'),
-                     key = gene_id), show.legend = FALSE) +
-      scale_color_manual(values = c('TRUE' = 'blue','FALSE'='grey')) +
-      geom_hline(yintercept = pval.cutoff, color = 'darkgrey', lty = 2) +
-      geom_vline(xintercept = lfc.thrs, color = 'darkgrey', lty = 2) +
-      theme_light()
+    tab0 <- data_select()
+    req(tab0)
 
-    height <- session$clientData$output_p_height
-    width <- session$clientData$output_p_width
+    params <- applied_params()
+    lfc.thrs <- params$logfc
 
-    toWebGL(ggplotly(p2, height = height, width = width, tooltip = c('text','x','y')))
+    tab_plot <- tab0 %>% filter(is.finite(log2FoldChange), is.finite(neglog10_pvalue))
+    req(nrow(tab_plot) > 0)
+
+    sig_pvalues <- tab_plot$pvalue[tab_plot$padj < params$padj]
+    if (length(sig_pvalues) == 0 || all(is.na(sig_pvalues))) {
+      pval.cutoff <- NA_real_
+    } else {
+      pval.cutoff <- -log10(max(sig_pvalues, na.rm = TRUE))
+    }
+
+    tab_plot$point_color <- ifelse(tab_plot$marked, "blue", "grey")
+    tab_plot$point_size <- 5
+    if ("selected" %in% colnames(tab_plot)) {
+      tab_plot$point_size <- ifelse(tab_plot$selected, 9, 5)
+    }
+
+    height <- session$clientData$output_volcano_height
+    width <- session$clientData$output_volcano_width
+
+    p <- plot_ly(
+      data = tab_plot,
+      x = ~log2FoldChange,
+      y = ~neglog10_pvalue,
+      type = "scattergl",
+      mode = "markers",
+      source = "volcano",
+      key = ~gene_id,
+      text = ~paste0(symbol, " (", gene_id, ")"),
+      hoverinfo = "text+x+y",
+      marker = list(color = ~point_color, size = ~point_size, opacity = 0.7)
+    ) %>%
+      layout(
+        xaxis = list(title = "log2FoldChange"),
+        yaxis = list(title = "-log10(pvalue)"),
+        height = height,
+        width = width
+      )
+
+    y_max <- max(tab_plot$neglog10_pvalue, na.rm = TRUE)
+    x_min <- min(tab_plot$log2FoldChange, na.rm = TRUE)
+    x_max <- max(tab_plot$log2FoldChange, na.rm = TRUE)
+
+    p <- p %>% add_segments(
+      x = lfc.thrs[1], xend = lfc.thrs[1], y = 0, yend = y_max,
+      line = list(color = "darkgrey", dash = "dash"), showlegend = FALSE, inherit = FALSE
+    )
+    p <- p %>% add_segments(
+      x = lfc.thrs[2], xend = lfc.thrs[2], y = 0, yend = y_max,
+      line = list(color = "darkgrey", dash = "dash"), showlegend = FALSE, inherit = FALSE
+    )
+    if (!is.na(pval.cutoff)) {
+      p <- p %>% add_segments(
+        x = x_min, xend = x_max, y = pval.cutoff, yend = pval.cutoff,
+        line = list(color = "darkgrey", dash = "dash"), showlegend = FALSE, inherit = FALSE
+      )
+    }
+
+    p
   })
   
-  output$outtab <- renderDataTable({
-    d <- event_data("plotly_selected")
-    tab = data_sliders() 
-    if (is.null(d)){
+  output$outtab <- DT::renderDT({
+    tab <- data_sliders()
+    req(tab)
+    sel <- selected_gene_ids()
+    if (length(sel) == 0) {
       print(">>> outtab: Slider select")
-      tab0 = tab %>% filter(marked) %>% select(-marked)
+      tab0 <- tab %>% filter(marked) %>% select(-marked)
     } else {
       print(">>> outtab: Key select")
-      tab0 = tab %>% filter(gene_id %in% d$key)
+      tab0 <- tab %>% filter(gene_id %in% sel)
     }
     # Katarzyna bug report:
     #  'Error in FUN: 'options' must be a fully named list, or have no names (NULL)'
@@ -185,26 +341,29 @@ server <- function(input, output, session, ...) {
     # "Table-selected data"
     # Packages: DT_0.14, data.table_1.13.0
     
-    dt.tab = DT::datatable(tab0,
-                  rownames = FALSE,
-                  extensions = 'Buttons',
-                  options = list(
-                    dom = 'Bfrtip',
-                    # buttons = c('copy', 'csv', 'excel', 'pdf', 'print')
-                    buttons = list('copy',
-                    list(
-                      extend = 'collection',
-                    buttons = c('csv', 'excel', 'pdf'),
-                    text = 'Download'
-                  ))
-                  )
+    dt.tab = DT::datatable(
+      tab0,
+      rownames = FALSE,
+      extensions = 'Buttons',
+      options = list(
+        dom = 'Bfrtip',
+        buttons = list(
+          'copy',
+          list(
+            extend = 'collection',
+            buttons = c('csv', 'excel', 'pdf'),
+            text = 'Download'
+          )
+        )
+      )
     )
     dt.tab = formatRound(dt.tab, as.vector(which(sapply(data_parsed(), is.numeric))), digits = 4)
     dt.tab
-  }, server = FALSE)
+  }, server = TRUE)
   
   
   output$preview <- renderTable({
+    req(input$inputFile)
     y = data_raw()[1:5,] %>% as.data.frame
     y = y[,setdiff(colnames(y),'id')]
     y.num = sapply(y, is.numeric)
