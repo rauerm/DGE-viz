@@ -75,8 +75,8 @@ server <- function(input, output, session, ...) {
     tab = data_raw()
     print(">>> Parsing table")
     colnames(tab)[1] = 'feature_id'
-    if(any(c('external_gene_name', 'symbol') %in% colnames(tab))){
-      colnames(tab)[colnames(tab) %in% 'external_gene_name'] = 'symbol'
+    if(any(c('external_gene_name', 'symbol', 'gene_name') %in% colnames(tab))){
+      colnames(tab)[colnames(tab) %in% c('external_gene_name', 'gene_name')] = 'symbol'
     } else {
       tab$symbol = tab$feature_id
     }
@@ -165,11 +165,10 @@ server <- function(input, output, session, ...) {
     if (is.null(d) || is.null(d$key)) return()
     selected_gene_ids(unique(as.character(d$key)))
   })
-  observeEvent(event_data("plotly_doubleclick", source = "ma"), {
+
+  observeEvent(event_data("plotly_doubleclick"), {
     selected_gene_ids(character(0))
-  })
-  observeEvent(event_data("plotly_doubleclick", source = "volcano"), {
-    selected_gene_ids(character(0))
+    updateSelectizeInput(session, inputId = "genes", selected = character(0))
   })
   
   data_sliders = reactive({
@@ -228,9 +227,14 @@ server <- function(input, output, session, ...) {
       layout(
         xaxis = list(title = "log2(baseMean)"),
         yaxis = list(title = "log2FoldChange"),
+        dragmode = "select",
         height = height,
         width = width
       )
+
+    p <- p %>%
+      event_register("plotly_doubleclick") %>%
+      event_register("plotly_deselect")
 
     y_min <- min(tab_plot$log2FoldChange, na.rm = TRUE)
     y_max <- max(tab_plot$log2FoldChange, na.rm = TRUE)
@@ -298,9 +302,14 @@ server <- function(input, output, session, ...) {
       layout(
         xaxis = list(title = "log2FoldChange"),
         yaxis = list(title = "-log10(pvalue)"),
+        dragmode = "select",
         height = height,
         width = width
       )
+
+    p <- p %>%
+      event_register("plotly_doubleclick") %>%
+      event_register("plotly_deselect")
 
     y_max <- max(tab_plot$neglog10_pvalue, na.rm = TRUE)
     x_min <- min(tab_plot$log2FoldChange, na.rm = TRUE)
